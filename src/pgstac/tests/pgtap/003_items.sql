@@ -861,3 +861,68 @@ SELECT results_eq(
 );
 
 SELECT delete_item('pgstac-test-range-datetime', 'pgstac-test-collection');
+
+-- Partition statistics must stay conservative on the latency-sensitive SQL
+-- write path. After an exact tighten, items_staging does not provide a batch
+-- spatial envelope, so a later write must invalidate the exact extent rather
+-- than leave a too-small bound that partition_bounds() can prune.
+INSERT INTO collections (content)
+VALUES ('{"id":"pgstac-test-partition-stats-write"}'::jsonb)
+ON CONFLICT DO NOTHING;
+
+SELECT create_item('{
+  "id": "pgstac-test-partition-stats-base",
+  "collection": "pgstac-test-partition-stats-write",
+  "type": "Feature",
+  "stac_version": "1.0.0",
+  "geometry": {"type": "Point", "coordinates": [0, 0]},
+  "bbox": [0, 0, 0, 0],
+  "links": [], "assets": {},
+  "properties": {"datetime": "2020-01-01T00:00:00Z"}
+}'::jsonb);
+
+SELECT tighten_partition_stats((
+    SELECT partition FROM partition_sys_meta
+    WHERE collection = 'pgstac-test-partition-stats-write'
+));
+
+SELECT create_item('{
+  "id": "pgstac-test-partition-stats-east",
+  "collection": "pgstac-test-partition-stats-write",
+  "type": "Feature",
+  "stac_version": "1.0.0",
+  "geometry": {"type": "Point", "coordinates": [40, 10]},
+  "bbox": [40, 10, 40, 10],
+  "links": [], "assets": {},
+  "properties": {"datetime": "2020-01-01T00:00:00Z"}
+}'::jsonb);
+
+SELECT ok(
+    (SELECT spatial IS NULL FROM partition_stats
+     WHERE collection = 'pgstac-test-partition-stats-write'),
+    'SQL insert invalidates an exact spatial bound when the batch extent is unknown'
+);
+
+SELECT tighten_partition_stats((
+    SELECT partition FROM partition_sys_meta
+    WHERE collection = 'pgstac-test-partition-stats-write'
+));
+
+SELECT update_item('{
+  "id": "pgstac-test-partition-stats-base",
+  "collection": "pgstac-test-partition-stats-write",
+  "type": "Feature",
+  "stac_version": "1.0.0",
+  "geometry": {"type": "Point", "coordinates": [-40, -10]},
+  "bbox": [-40, -10, -40, -10],
+  "links": [], "assets": {},
+  "properties": {"datetime": "2020-01-01T00:00:00Z"}
+}'::jsonb);
+
+SELECT ok(
+    (SELECT spatial IS NULL FROM partition_stats
+     WHERE collection = 'pgstac-test-partition-stats-write'),
+    'SQL update invalidates an exact spatial bound when the batch extent is unknown'
+);
+
+SELECT delete_collection('pgstac-test-partition-stats-write');
